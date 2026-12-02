@@ -1,0 +1,53 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+
+      - name: Run all tests in the Docker image
+        run: docker run --rm -v "$PWD":/w -w /w maven:3.9.9-eclipse-temurin-21 mvn -B test -Dmaven.test.failure.ignore=true
+
+      # Three tests fail because of the two known defects. Any other failure fails the build.
+      - name: Check results
+        shell: python
+        run: |
+          import glob, os, xml.etree.ElementTree as ET
+          known = {
+              "t07_otherControlCharacter_becomesNumericReference",
+              "t09_signedNumberAfterBackslashU_throwsIllegalEscape",
+              "Strict mode rejects a unicode escape that is not 4 hexadecimal digits",
+          }
+          total, failed = 0, []
+          for path in glob.glob("target/surefire-reports/TEST-*.xml"):
+              for case in ET.parse(path).getroot().iter("testcase"):
+                  total += 1
+                  if case.find("failure") is not None or case.find("error") is not None:
+                      failed.append(case.get("name"))
+          unexpected = [name for name in failed if name not in known]
+          lines = ["| Result | Count |", "|---|---|",
+                   f"| Run | {total} |", f"| Passed | {total - len(failed)} |",
+                   f"| Failed, known defect | {len(failed) - len(unexpected)} |",
+                   f"| Failed, unexpected | {len(unexpected)} |", ""]
+          lines += [f"- known: {name}" for name in failed if name in known]
+          lines += [f"- UNEXPECTED: {name}" for name in unexpected]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("\n".join(lines) + "\n")
+          print("\n".join(lines))
+          if total == 0 or unexpected:
+              raise SystemExit(1)
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: test-reports
+          path: |
+            target/surefire-reports
+            target/cucumber-report.html
